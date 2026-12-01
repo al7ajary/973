@@ -1,0 +1,17 @@
+*.mp4
+*.mov
+*.MOV
+*.MP4
+*.mxf
+*.mkv
+*.webm
+*.m4v
+*.wav
+*.mp3
+*.aif
+*.jpg
+04_work/*
+!04_work/.gitkeep
+05_exports/*
+!05_exports/.gitkeep
+00_stock/youtube/.done.txt
