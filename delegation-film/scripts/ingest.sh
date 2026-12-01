@@ -8,7 +8,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p 04_work/mezz 04_work/sheets
 inv=04_work/inventory.csv
-echo "file,width,height,fps,duration_s,codec" > "$inv"
+echo "file,codec,width,height,fps,duration_s" > "$inv"
 find 00_stock 01_shoot -type f \( -iname '*.mp4' -o -iname '*.mov' -o -iname '*.mxf' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.m4v' \) | sort | while read -r f; do
   base=$(echo "$f" | sed 's#/#__#g; s#\.[^.]*$##')
   meta=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,codec_name -show_entries format=duration -of csv=p=0:s=, "$f" | tr '\n' ',' )
