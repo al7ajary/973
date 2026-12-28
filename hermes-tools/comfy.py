@@ -288,6 +288,18 @@ def cmd_result(a):
     wait(a.job, a.wait)
 
 
+def cmd_inbox(a):
+    d = os.path.join(os.environ.get("APPDATA", os.path.join(HOME, "AppData", "Roaming")), "Hermes", "composer-images")
+    if not os.path.isdir(d):
+        sys.exit("Attachment folder not found: " + d)
+    fs = [os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(IMG_EXT)]
+    fs.sort(key=os.path.getmtime, reverse=True)
+    now = time.time()
+    print("Newest attachments (newest first). Use the ones from the current request as --ref:")
+    for f in fs[:a.n]:
+        print("%5.1f min ago | %s" % ((now - os.path.getmtime(f)) / 60.0, f))
+
+
 def main():
     p = argparse.ArgumentParser(prog="comfy.py")
     s = p.add_subparsers(dest="cmd")
@@ -315,6 +327,8 @@ def main():
     v.add_argument("--seed", type=int)
     v.add_argument("--steps", type=int, default=20)
     v.add_argument("--wait", type=int, default=100)
+    n = s.add_parser("inbox", help="list newest chat attachments with full paths")
+    n.add_argument("--n", type=int, default=8)
     r = s.add_parser("result")
     r.add_argument("job")
     r.add_argument("--wait", type=int, default=100)
@@ -325,6 +339,8 @@ def main():
         cmd_edit(a)
     elif a.cmd == "video":
         cmd_video(a)
+    elif a.cmd == "inbox":
+        cmd_inbox(a)
     elif a.cmd == "result":
         cmd_result(a)
     else:
