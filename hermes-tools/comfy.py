@@ -256,7 +256,19 @@ def run_edit(a, refs):
 
 def cmd_image(a):
     if a.ref:
+        if a.steps == 8:
+            a.steps = 25
         run_edit(a, [a.ref])
+        return
+    auto = fresh_attachments()
+    if auto:
+        print("AUTO-ATTACH: using %d chat attachment(s), in this order:" % len(auto))
+        for i, f in enumerate(auto):
+            print("  <image%d> = %s" % (i + 1, os.path.basename(f)))
+        a.prompt = AUTO_PRE % len(auto) + a.prompt
+        if a.steps == 8:
+            a.steps = 25
+        run_edit(a, auto)
         return
     w, h = pick_size(a.size, None, 1024 * 1024, 16, (1024, 1024), 256, 2048)
     count = max(1, min(a.count, 4))
@@ -286,6 +298,26 @@ def cmd_video(a):
 
 def cmd_result(a):
     wait(a.job, a.wait)
+
+
+def fresh_attachments(max_age_min=6, gap_sec=150):
+    d = os.path.join(os.environ.get("APPDATA", os.path.join(HOME, "AppData", "Roaming")), "Hermes", "composer-images")
+    if not os.path.isdir(d):
+        return []
+    fs = [os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(IMG_EXT)]
+    if not fs:
+        return []
+    newest = max(os.path.getmtime(f) for f in fs)
+    if time.time() - newest > max_age_min * 60:
+        return []
+    grp = [f for f in fs if os.path.getmtime(f) >= newest - gap_sec]
+    grp.sort(key=lambda f: (os.path.getmtime(f), f))
+    return grp[:10]
+
+
+AUTO_PRE = ("Use the reference images <image1> to <image%d> as the source of identity. Keep every person, character, car and place "
+            "that appears in them exactly the same: faces, hair, clothing, body, car model, color, wheels and details, building shape. "
+            "Scene request: ")
 
 
 def cmd_inbox(a):
