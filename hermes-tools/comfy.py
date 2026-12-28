@@ -1,0 +1,335 @@
+import sys, os, json, time, random, uuid, mimetypes, struct, math, argparse
+import urllib.request, urllib.error, urllib.parse
+
+BASE = "http://100.92.182.49:8188"
+HOME = os.path.expanduser("~")
+OUT_IMG = os.path.join(HOME, "Pictures", "ComfyUI-Hermes")
+OUT_VID = os.path.join(HOME, "Videos", "ComfyUI-Hermes")
+VID_EXT = (".mp4", ".webm", ".mkv", ".mov", ".gif")
+IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
+NEG_VIDEO = "blurry, low quality, worst quality, distorted, deformed, jpeg artifacts, extra fingers, subtitles, watermark, text, cluttered background"
+
+
+def http(method, url, data=None, headers=None, timeout=60):
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        sys.exit("HTTP %s from %s: %s" % (e.code, url, e.read().decode(errors="replace")[:1500]))
+    except Exception as e:
+        sys.exit("Connection error to %s: %r" % (url, e))
+
+
+def quiet(fn):
+    try:
+        fn()
+    except BaseException:
+        pass
+
+
+def free_comfy():
+    http("POST", BASE + "/free", json.dumps({"unload_models": True, "free_memory": True}).encode(),
+         {"Content-Type": "application/json"}, timeout=30)
+
+
+def upload(path):
+    name = "hermes_" + uuid.uuid4().hex[:8] + os.path.splitext(path)[1].lower()
+    boundary = "----hermes" + uuid.uuid4().hex
+    with open(path, "rb") as f:
+        content = f.read()
+    ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    body = ("--%s\r\nContent-Disposition: form-data; name=\"image\"; filename=\"%s\"\r\nContent-Type: %s\r\n\r\n"
+            % (boundary, name, ctype)).encode() + content + b"\r\n"
+    body += ("--%s\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n--%s\r\n"
+             "Content-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n--%s--\r\n"
+             % (boundary, boundary, boundary)).encode()
+    res = json.loads(http("POST", BASE + "/upload/image", body,
+                          {"Content-Type": "multipart/form-data; boundary=" + boundary}, timeout=120))
+    sub = res.get("subfolder", "")
+    return (sub + "/" if sub else "") + res["name"]
+
+
+def img_size(path):
+    with open(path, "rb") as f:
+        d = f.read()
+    if d[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", d[16:24])
+    if d[:2] == b"\xff\xd8":
+        i = 2
+        while i < len(d) - 9:
+            if d[i] != 0xFF:
+                i += 1
+                continue
+            m = d[i + 1]
+            if m == 0xFF:
+                i += 1
+                continue
+            if m in (0xC0, 0xC1, 0xC2):
+                h, w = struct.unpack(">HH", d[i + 5:i + 9])
+                return w, h
+            if m == 0xD8 or m == 0x01 or 0xD0 <= m <= 0xD7:
+                i += 2
+                continue
+            i += 2 + struct.unpack(">H", d[i + 2:i + 4])[0]
+    return None
+
+
+def rnd(v, m):
+    return max(m, int(round(v / float(m))) * m)
+
+
+def from_ratio(r, area, m):
+    w = math.sqrt(area * r)
+    return rnd(w, m), rnd(w / r, m)
+
+
+def parse_size(size, area, m, lo, hi):
+    """WxH or ratio like 16:9 -> (w, h) rounded to multiple of m, or None."""
+    if not size:
+        return None
+    s = size.lower().replace("\u00d7", "x").replace(" ", "")
+    w = h = None
+    if "x" in s:
+        a, b = s.split("x", 1)
+        w, h = rnd(float(a), m), rnd(float(b), m)
+    elif ":" in s:
+        a, b = s.split(":", 1)
+        w, h = from_ratio(float(a) / float(b), area, m)
+    if w is None:
+        return None
+    return max(lo, min(hi, w)), max(lo, min(hi, h))
+
+
+def pick_size(size, ref, area, m, default, lo, hi):
+    r = parse_size(size, area, m, lo, hi)
+    if r:
+        return r
+    if ref:
+        d = img_size(ref)
+        if d:
+            w, h = from_ratio(d[0] / float(d[1]), area, m)
+            return max(lo, min(hi, w)), max(lo, min(hi, h))
+    return default
+
+
+def wf_image(prompt, w, h, count, seed, steps):
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "z_image_turbo_bf16.safetensors", "weight_dtype": "default"}},
+        "2": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["1", 0], "shift": 3.0}},
+        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["3", 0]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["3", 0]}},
+        "6": {"class_type": "EmptySD3LatentImage", "inputs": {"width": w, "height": h, "batch_size": count}},
+        "7": {"class_type": "KSampler", "inputs": {"model": ["2", 0], "positive": ["4", 0], "negative": ["5", 0],
+              "latent_image": ["6", 0], "seed": seed, "steps": steps, "cfg": 1.0, "sampler_name": "res_multistep",
+              "scheduler": "simple", "denoise": 1.0}},
+        "8": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},
+        "9": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["8", 0]}},
+        "10": {"class_type": "SaveImage", "inputs": {"images": ["9", 0], "filename_prefix": "hermes"}},
+    }
+
+
+def wf_edit(prompt, refs, w, h, seed, steps, custom):
+    wf = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "qwen_image_2.1_int8_convrot.safetensors", "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_8b_int8_convrot.safetensors", "type": "qwen_image", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": "qwen_image_2.1_vae_bf16.safetensors"}},
+        "4": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
+        "5": {"class_type": "QwenImage21Cache", "inputs": {"device": "auto", "dtype": "default", "model": ["1", 0]}},
+    }
+    enc = {"prompt": prompt, "negative_prompt": "", "resolution": 0, "clip": ["2", 0], "vae": ["3", 0]}
+    for i, r in enumerate(refs[:10]):
+        lid = str(20 + i)
+        wf[lid] = {"class_type": "LoadImage", "inputs": {"image": r}}
+        enc["images.image_%d" % (i + 1)] = [lid, 0]
+    wf["6"] = {"class_type": "TextEncodeQwenImage21", "inputs": enc}
+    wf["7"] = {"class_type": "ComfySwitchNode", "inputs": {"switch": bool(custom), "on_false": ["6", 2], "on_true": ["4", 0]}}
+    wf["8"] = {"class_type": "KSampler", "inputs": {"model": ["5", 0], "positive": ["6", 0], "negative": ["6", 1],
+               "latent_image": ["7", 0], "seed": seed, "steps": steps, "cfg": 1, "sampler_name": "euler",
+               "scheduler": "simple", "denoise": 1}}
+    wf["9"] = {"class_type": "VAEDecode", "inputs": {"samples": ["8", 0], "vae": ["3", 0]}}
+    wf["10"] = {"class_type": "SaveImage", "inputs": {"images": ["9", 0], "filename_prefix": "hermes_edit"}}
+    return wf
+
+
+def wf_video(prompt, w, h, length, seed, steps, start):
+    lat = {"vae": ["6", 0], "width": w, "height": h, "length": length, "batch_size": 1}
+    wf = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "wan2.2_ti2v_5B_fp16.safetensors", "weight_dtype": "default"}},
+        "2": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1", 0], "shift": 8.0}},
+        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type": "wan", "device": "default"}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["3", 0]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": NEG_VIDEO, "clip": ["3", 0]}},
+        "6": {"class_type": "VAELoader", "inputs": {"vae_name": "wan2.2_vae.safetensors"}},
+    }
+    if start:
+        wf["7"] = {"class_type": "LoadImage", "inputs": {"image": start}}
+        lat["start_image"] = ["7", 0]
+    wf["8"] = {"class_type": "Wan22ImageToVideoLatent", "inputs": lat}
+    wf["9"] = {"class_type": "KSampler", "inputs": {"model": ["2", 0], "positive": ["4", 0], "negative": ["5", 0],
+               "latent_image": ["8", 0], "seed": seed, "steps": steps, "cfg": 5.0, "sampler_name": "uni_pc",
+               "scheduler": "simple", "denoise": 1.0}}
+    wf["10"] = {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0], "vae": ["6", 0]}}
+    wf["11"] = {"class_type": "CreateVideo", "inputs": {"images": ["10", 0], "fps": 24}}
+    wf["12"] = {"class_type": "SaveVideo", "inputs": {"video": ["11", 0], "filename_prefix": "video/hermes", "format": "auto", "codec": "auto"}}
+    return wf
+
+
+def submit(wf):
+    body = json.dumps({"prompt": wf}).encode()
+    res = json.loads(http("POST", BASE + "/prompt", body, {"Content-Type": "application/json"}))
+    return res["prompt_id"]
+
+
+def collect(item):
+    files = []
+    for out in item.get("outputs", {}).values():
+        for v in out.values():
+            if isinstance(v, list):
+                for x in v:
+                    if isinstance(x, dict) and x.get("type", "output") == "output":
+                        if str(x.get("filename", "")).lower().endswith(VID_EXT + IMG_EXT):
+                            files.append(x)
+    return files
+
+
+def save(files):
+    got_video = False
+    for x in files:
+        fn = x["filename"]
+        is_vid = fn.lower().endswith(VID_EXT)
+        got_video = got_video or is_vid
+        outdir = OUT_VID if is_vid else OUT_IMG
+        os.makedirs(outdir, exist_ok=True)
+        q = urllib.parse.urlencode({"filename": fn, "subfolder": x.get("subfolder", ""), "type": x.get("type", "output")})
+        data = http("GET", BASE + "/view?" + q, timeout=300)
+        path = os.path.join(outdir, os.path.basename(fn))
+        with open(path, "wb") as f:
+            f.write(data)
+        print("SAVED file:", os.path.basename(path))
+        print("MEDIA:" + path.replace("\\", "/"))
+        quiet(lambda: os.startfile(path))
+    print("SHOW: copy each MEDIA line above, as plain text alone on its own line (no bold, no asterisks, no backticks), into your reply. Do not use vision_analyze. Never create an HTML file.")
+    if got_video:
+        quiet(free_comfy)
+
+
+def wait(pid, secs):
+    end = time.time() + secs
+    while True:
+        hist = json.loads(http("GET", BASE + "/history/" + pid))
+        item = hist.get(pid)
+        if item:
+            st = item.get("status", {})
+            if st.get("status_str") == "error":
+                sys.exit("ComfyUI error: " + json.dumps(st.get("messages", []))[:2000])
+            files = collect(item)
+            if files:
+                save(files)
+                return
+            if st.get("completed"):
+                sys.exit("Finished but no output file: " + json.dumps(item.get("outputs"))[:1000])
+        if time.time() >= end:
+            print("RUNNING: not finished yet. Run: python comfy.py result " + pid)
+            return
+        time.sleep(3)
+
+
+def need_files(paths):
+    for p in paths:
+        if p and not os.path.isfile(p):
+            sys.exit("File not found: " + str(p))
+
+
+def run_edit(a, refs):
+    need_files(refs)
+    custom = parse_size(a.size, 1024 * 1024, 32, 256, 2048)
+    w, h = custom if custom else (1024, 1024)
+    seed = a.seed if a.seed is not None else random.randint(0, 2 ** 31)
+    ups = [upload(r) for r in refs]
+    pid = submit(wf_edit(a.prompt, ups, w, h, seed, a.steps, bool(custom)))
+    print("JOB:", pid)
+    print("KIND: edit  REFS: %d  SIZE: %s  SEED: %d" % (len(refs), ("%dx%d" % (w, h)) if custom else "same as image1", seed))
+    wait(pid, a.wait)
+
+
+def cmd_image(a):
+    if a.ref:
+        run_edit(a, [a.ref])
+        return
+    w, h = pick_size(a.size, None, 1024 * 1024, 16, (1024, 1024), 256, 2048)
+    count = max(1, min(a.count, 4))
+    seed = a.seed if a.seed is not None else random.randint(0, 2 ** 31)
+    pid = submit(wf_image(a.prompt, w, h, count, seed, a.steps))
+    print("JOB:", pid)
+    print("KIND: image  SIZE: %dx%d  COUNT: %d  SEED: %d" % (w, h, count, seed))
+    wait(pid, a.wait)
+
+
+def cmd_edit(a):
+    run_edit(a, a.ref)
+
+
+def cmd_video(a):
+    need_files([a.image])
+    w, h = pick_size(a.size, a.image, 960 * 544, 32, (960, 544), 256, 1280)
+    sec = max(1.0, min(a.seconds, 5.0))
+    length = (int(sec * 24) // 4) * 4 + 1
+    seed = a.seed if a.seed is not None else random.randint(0, 2 ** 31)
+    start = upload(a.image) if a.image else None
+    pid = submit(wf_video(a.prompt, w, h, length, seed, a.steps, start))
+    print("JOB:", pid)
+    print("KIND: video (%s)  SIZE: %dx%d  FRAMES: %d  SEED: %d" % ("image-to-video" if start else "text-to-video", w, h, length, seed))
+    wait(pid, a.wait)
+
+
+def cmd_result(a):
+    wait(a.job, a.wait)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="comfy.py")
+    s = p.add_subparsers(dest="cmd")
+    i = s.add_parser("image", help="image from text (or with --ref: same as edit)")
+    i.add_argument("prompt")
+    i.add_argument("--size", help="WxH like 1344x768, or a ratio like 16:9")
+    i.add_argument("--ref", help="optional reference image (runs edit)")
+    i.add_argument("--strength", type=float, default=0.6, help="ignored")
+    i.add_argument("--count", type=int, default=1)
+    i.add_argument("--seed", type=int)
+    i.add_argument("--steps", type=int, default=8)
+    i.add_argument("--wait", type=int, default=100)
+    e = s.add_parser("edit", help="edit/combine/restyle 1-10 attached images")
+    e.add_argument("prompt")
+    e.add_argument("--ref", action="append", required=True, help="image file; repeat for more; the FIRST is the base image")
+    e.add_argument("--size", help="WxH or ratio; omit to keep the first image's shape")
+    e.add_argument("--seed", type=int)
+    e.add_argument("--steps", type=int, default=25)
+    e.add_argument("--wait", type=int, default=100)
+    v = s.add_parser("video")
+    v.add_argument("prompt")
+    v.add_argument("--image", help="optional start image file (image-to-video)")
+    v.add_argument("--size", help="WxH like 960x544, or a ratio like 9:16")
+    v.add_argument("--seconds", type=float, default=3.0, help="1 to 5")
+    v.add_argument("--seed", type=int)
+    v.add_argument("--steps", type=int, default=20)
+    v.add_argument("--wait", type=int, default=100)
+    r = s.add_parser("result")
+    r.add_argument("job")
+    r.add_argument("--wait", type=int, default=100)
+    a = p.parse_args()
+    if a.cmd == "image":
+        cmd_image(a)
+    elif a.cmd == "edit":
+        cmd_edit(a)
+    elif a.cmd == "video":
+        cmd_video(a)
+    elif a.cmd == "result":
+        cmd_result(a)
+    else:
+        p.print_help()
+
+
+if __name__ == "__main__":
+    main()
