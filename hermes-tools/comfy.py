@@ -304,11 +304,28 @@ def cmd_result(a):
     wait(a.job, a.wait)
 
 
+def attach_dirs():
+    roam = os.environ.get("APPDATA", os.path.join(HOME, "AppData", "Roaming"))
+    loc = os.environ.get("LOCALAPPDATA", os.path.join(HOME, "AppData", "Local"))
+    return [os.path.join(roam, "Hermes", "composer-images"),
+            os.path.join(loc, "hermes", "cache", "documents", "files"),
+            os.path.join(loc, "hermes", "cache", "images"),
+            os.path.join(loc, "hermes", "image_cache")]
+
+
+def all_attachments():
+    fs = []
+    for d in attach_dirs():
+        if os.path.isdir(d):
+            for f in os.listdir(d):
+                p = os.path.join(d, f)
+                if f.lower().endswith(IMG_EXT) and os.path.isfile(p):
+                    fs.append(p)
+    return fs
+
+
 def fresh_attachments(max_age_min=6, gap_sec=150):
-    d = os.path.join(os.environ.get("APPDATA", os.path.join(HOME, "AppData", "Roaming")), "Hermes", "composer-images")
-    if not os.path.isdir(d):
-        return []
-    fs = [os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(IMG_EXT)]
+    fs = all_attachments()
     if not fs:
         return []
     newest = max(os.path.getmtime(f) for f in fs)
@@ -383,10 +400,7 @@ def build_prompt(a, kind, n_refs=0):
 
 
 def cmd_inbox(a):
-    d = os.path.join(os.environ.get("APPDATA", os.path.join(HOME, "AppData", "Roaming")), "Hermes", "composer-images")
-    if not os.path.isdir(d):
-        sys.exit("Attachment folder not found: " + d)
-    fs = [os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(IMG_EXT)]
+    fs = all_attachments()
     fs.sort(key=os.path.getmtime, reverse=True)
     now = time.time()
     print("Newest attachments (newest first). Use the ones from the current request as --ref:")
