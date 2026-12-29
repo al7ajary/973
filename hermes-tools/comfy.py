@@ -196,6 +196,7 @@ def collect(item):
 
 def save(files):
     got_video = False
+    media = []
     for x in files:
         fn = x["filename"]
         is_vid = fn.lower().endswith(VID_EXT)
@@ -208,9 +209,13 @@ def save(files):
         with open(path, "wb") as f:
             f.write(data)
         print("SAVED file:", os.path.basename(path))
-        print("MEDIA:" + path.replace("\\", "/"))
-        quiet(lambda: os.startfile(path))
-    print("SHOW: copy each MEDIA line above, as plain text alone on its own line (no bold, no asterisks, no backticks), into your reply. Do not use vision_analyze. Never create an HTML file.")
+        media.append("MEDIA:" + path.replace("\\", "/"))
+        if os.environ.get("COMFY_OPEN") == "1":
+            quiet(lambda: os.startfile(path))
+    print("SHOW: your whole reply must be exactly the line(s) below, copied character for character INCLUDING the word MEDIA: at the start. "
+          "No bold, no backticks, no other words. Do not use vision_analyze. Never create an HTML file.")
+    for m in media:
+        print(m)
     if got_video:
         quiet(free_comfy)
 
