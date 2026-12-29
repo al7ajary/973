@@ -308,7 +308,7 @@ def attach_dirs():
     roam = os.environ.get("APPDATA", os.path.join(HOME, "AppData", "Roaming"))
     loc = os.environ.get("LOCALAPPDATA", os.path.join(HOME, "AppData", "Local"))
     return [os.path.join(roam, "Hermes", "composer-images"),
-            os.path.join(loc, "hermes", "cache", "documents", "files"),
+            os.path.join(loc, "hermes", "cache", "documents"),
             os.path.join(loc, "hermes", "cache", "images"),
             os.path.join(loc, "hermes", "image_cache")]
 
@@ -317,10 +317,11 @@ def all_attachments():
     fs = []
     for d in attach_dirs():
         if os.path.isdir(d):
-            for f in os.listdir(d):
-                p = os.path.join(d, f)
-                if f.lower().endswith(IMG_EXT) and os.path.isfile(p):
-                    fs.append(p)
+            for root, _dirs, files in os.walk(d):
+                for f in files:
+                    p = os.path.join(root, f)
+                    if f.lower().endswith(IMG_EXT):
+                        fs.append(p)
     return fs
 
 
