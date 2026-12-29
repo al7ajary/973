@@ -1,4 +1,4 @@
-import sys, os, json, time, random, uuid, mimetypes, struct, math, argparse
+import hashlib, sys, os, json, time, random, uuid, mimetypes, struct, math, argparse
 import urllib.request, urllib.error, urllib.parse
 
 BASE = "http://100.92.182.49:8188"
@@ -334,7 +334,17 @@ def fresh_attachments(max_age_min=6, gap_sec=150):
         return []
     grp = [f for f in fs if os.path.getmtime(f) >= newest - gap_sec]
     grp.sort(key=lambda f: (os.path.getmtime(f), f))
-    return grp[:10]
+    seen, out = set(), []
+    for f in grp:
+        try:
+            with open(f, "rb") as fh:
+                key = hashlib.sha1(fh.read()).hexdigest()
+        except OSError:
+            continue
+        if key not in seen:
+            seen.add(key)
+            out.append(f)
+    return out[:10]
 
 
 AUTO_PRE = ("Reference images <image1> to <image%d> are attached. Use them as the source of identity: the face, hair, beard, "
