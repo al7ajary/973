@@ -315,9 +315,9 @@ def fresh_attachments(max_age_min=6, gap_sec=150):
     return grp[:10]
 
 
-AUTO_PRE = ("Use the reference images <image1> to <image%d> as the source of identity. Keep every person, character, car and place "
-            "that appears in them exactly the same: faces, hair, clothing, body, car model, color, wheels and details, building shape. "
-            "Scene request: ")
+AUTO_PRE = ("Reference images <image1> to <image%d> are attached. Use them as the source of identity: the face, hair, beard, "
+            "body, car model, color and place that appear in them. Follow the request below exactly. Change style, clothing, pose, "
+            "background, colors or lighting only when the request says so. Request: ")
 
 
 def cmd_inbox(a):
