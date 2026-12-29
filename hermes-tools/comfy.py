@@ -325,7 +325,7 @@ def all_attachments():
     return fs
 
 
-def fresh_attachments(max_age_min=6, gap_sec=150):
+def fresh_attachments(max_age_min=4, gap_sec=20):
     fs = all_attachments()
     if not fs:
         return []
