@@ -334,6 +334,18 @@ def fresh_attachments(max_age_min=6, gap_sec=150):
         return []
     grp = [f for f in fs if os.path.getmtime(f) >= newest - gap_sec]
     grp.sort(key=lambda f: (os.path.getmtime(f), f))
+    # Hermes keeps several copies of each attachment in different folders. Use ONE folder only.
+    order = ["cache\\images", "composer-images", "documents\\files", "native-inputs"]
+
+    def prio(f):
+        p = f.replace("/", "\\").lower()
+        for k, name in enumerate(order):
+            if name in p:
+                return k
+        return len(order)
+
+    best = min(prio(f) for f in grp)
+    grp = [f for f in grp if prio(f) == best]
     seen, out = set(), []
     for f in grp:
         try:
