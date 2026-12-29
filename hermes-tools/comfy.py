@@ -244,11 +244,14 @@ def need_files(paths):
 
 def run_edit(a, refs):
     need_files(refs)
+    prompt, enhanced = build_prompt(a, "edit", len(refs))
+    if not enhanced and len(refs) > 1 and not (a.prompt or "").strip().upper().startswith("RAW:"):
+        prompt = AUTO_PRE % len(refs) + prompt
     custom = parse_size(a.size, 1024 * 1024, 32, 256, 2048)
     w, h = custom if custom else (1024, 1024)
     seed = a.seed if a.seed is not None else random.randint(0, 2 ** 31)
     ups = [upload(r) for r in refs]
-    pid = submit(wf_edit(a.prompt, ups, w, h, seed, a.steps, bool(custom)))
+    pid = submit(wf_edit(prompt, ups, w, h, seed, a.steps, bool(custom)))
     print("JOB:", pid)
     print("KIND: edit  REFS: %d  SIZE: %s  SEED: %d" % (len(refs), ("%dx%d" % (w, h)) if custom else "same as image1", seed))
     wait(pid, a.wait)
@@ -265,15 +268,15 @@ def cmd_image(a):
         print("AUTO-ATTACH: using %d chat attachment(s), in this order:" % len(auto))
         for i, f in enumerate(auto):
             print("  <image%d> = %s" % (i + 1, os.path.basename(f)))
-        a.prompt = AUTO_PRE % len(auto) + a.prompt
         if a.steps == 8:
             a.steps = 25
         run_edit(a, auto)
         return
+    prompt, _ = build_prompt(a, "image")
     w, h = pick_size(a.size, None, 1024 * 1024, 16, (1024, 1024), 256, 2048)
     count = max(1, min(a.count, 4))
     seed = a.seed if a.seed is not None else random.randint(0, 2 ** 31)
-    pid = submit(wf_image(a.prompt, w, h, count, seed, a.steps))
+    pid = submit(wf_image(prompt, w, h, count, seed, a.steps))
     print("JOB:", pid)
     print("KIND: image  SIZE: %dx%d  COUNT: %d  SEED: %d" % (w, h, count, seed))
     wait(pid, a.wait)
@@ -289,8 +292,9 @@ def cmd_video(a):
     sec = max(1.0, min(a.seconds, 5.0))
     length = (int(sec * 24) // 4) * 4 + 1
     seed = a.seed if a.seed is not None else random.randint(0, 2 ** 31)
+    prompt, _ = build_prompt(a, "video")
     start = upload(a.image) if a.image else None
-    pid = submit(wf_video(a.prompt, w, h, length, seed, a.steps, start))
+    pid = submit(wf_video(prompt, w, h, length, seed, a.steps, start))
     print("JOB:", pid)
     print("KIND: video (%s)  SIZE: %dx%d  FRAMES: %d  SEED: %d" % ("image-to-video" if start else "text-to-video", w, h, length, seed))
     wait(pid, a.wait)
@@ -320,6 +324,64 @@ AUTO_PRE = ("Reference images <image1> to <image%d> are attached. Use them as th
             "background, colors or lighting only when the request says so. Request: ")
 
 
+OLLAMA_PE = os.environ.get("HERMES_PE_URL", "http://127.0.0.1:11436")
+PE_MODEL = os.environ.get("HERMES_PE_MODEL", "qwen3.5:9b-q4_K_M")
+
+PE_COMMON = ("The user's request may be in Arabic (Gulf or Bahraini dialect), English, or mixed. Output ONLY the final English prompt as one "
+             "paragraph: no quotes, no preface, no labels, no markdown. Apply exactly what the user asked, strongly and visibly. Do not add "
+             "objects, people, text or logos the user did not ask for. Translate colors, materials and styles precisely. Where the user was "
+             "vague, add concrete visual direction: lighting, camera angle, lens, composition, mood. Premium, cinematic, realistic look, "
+             "no cheap AI glow. Never mention resolution, aspect ratio or size. Maximum 110 words. ")
+
+PE_SYS = {
+    "edit": ("You write prompts for Qwen Image 2.1, a multi-reference image editing model. Reference images are tagged <image1> to <image%d>. "
+             "<image1> is the base canvas. Refer to the images only by these tags and state what is taken from each. Preserve the identity of "
+             "every person or character (face, hair, beard, skin tone, body proportions) and the exact design of any car or product from the "
+             "references, unless the user asks to change it. If the user asks for a cartoon or other style, describe that style concretely "
+             "(line weight, palette, proportions) while keeping the likeness. ") + PE_COMMON,
+    "image": ("You write prompts for Z-Image Turbo, a text-to-image model. Describe subject, setting, style, light and composition in plain "
+              "descriptive English. ") + PE_COMMON,
+    "video": ("You write prompts for Wan 2.2, a video model. Describe the subject, the motion in time order, the camera movement, light and "
+              "style in one flowing paragraph. If a start image is provided, describe only the motion and keep the subject unchanged. ")
+             + PE_COMMON,
+}
+
+
+def enhance(kind, text, n_refs=0):
+    """Turn the user's words into a master prompt using the local Ollama model. Returns None on any failure."""
+    sys_p = PE_SYS[kind] % n_refs if kind == "edit" else PE_SYS[kind]
+    body = json.dumps({"model": PE_MODEL, "stream": False, "think": False, "keep_alive": "30m",
+                       "options": {"temperature": 0.4, "num_predict": 400},
+                       "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": text}]}).encode()
+    try:
+        req = urllib.request.Request(OLLAMA_PE + "/api/chat", data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=90) as r:
+            out = json.loads(r.read())["message"]["content"].strip()
+    except BaseException as e:
+        print("ENHANCER unavailable (%r), using the prompt as given." % (e,))
+        return None
+    out = out.strip().strip('"').replace("\n", " ").strip()
+    if len(out) < 15:
+        return None
+    return out
+
+
+def build_prompt(a, kind, n_refs=0):
+    """Return (prompt, enhanced_bool). RAW: prefix or --raw skips the enhancer."""
+    text = (a.prompt or "").strip()
+    if not text:
+        sys.exit("No prompt given.")
+    if text.upper().startswith("RAW:"):
+        return text[4:].strip(), False
+    if getattr(a, "raw", False):
+        return text, False
+    out = enhance(kind, text, n_refs)
+    if out:
+        print("PROMPT:", out)
+        return out, True
+    return text, False
+
+
 def cmd_inbox(a):
     d = os.path.join(os.environ.get("APPDATA", os.path.join(HOME, "AppData", "Roaming")), "Hermes", "composer-images")
     if not os.path.isdir(d):
@@ -336,7 +398,8 @@ def main():
     p = argparse.ArgumentParser(prog="comfy.py")
     s = p.add_subparsers(dest="cmd")
     i = s.add_parser("image", help="image from text (or with --ref: same as edit)")
-    i.add_argument("prompt")
+    i.add_argument("prompt", nargs="?", default="")
+    i.add_argument("--raw", action="store_true", help="use the prompt exactly, no rewriting")
     i.add_argument("--size", help="WxH like 1344x768, or a ratio like 16:9")
     i.add_argument("--ref", help="optional reference image (runs edit)")
     i.add_argument("--strength", type=float, default=0.6, help="ignored")
@@ -345,14 +408,16 @@ def main():
     i.add_argument("--steps", type=int, default=8)
     i.add_argument("--wait", type=int, default=100)
     e = s.add_parser("edit", help="edit/combine/restyle 1-10 attached images")
-    e.add_argument("prompt")
+    e.add_argument("prompt", nargs="?", default="")
+    e.add_argument("--raw", action="store_true", help="use the prompt exactly, no rewriting")
     e.add_argument("--ref", action="append", required=True, help="image file; repeat for more; the FIRST is the base image")
     e.add_argument("--size", help="WxH or ratio; omit to keep the first image's shape")
     e.add_argument("--seed", type=int)
     e.add_argument("--steps", type=int, default=25)
     e.add_argument("--wait", type=int, default=100)
     v = s.add_parser("video")
-    v.add_argument("prompt")
+    v.add_argument("prompt", nargs="?", default="")
+    v.add_argument("--raw", action="store_true", help="use the prompt exactly, no rewriting")
     v.add_argument("--image", help="optional start image file (image-to-video)")
     v.add_argument("--size", help="WxH like 960x544, or a ratio like 9:16")
     v.add_argument("--seconds", type=float, default=3.0, help="1 to 5")
