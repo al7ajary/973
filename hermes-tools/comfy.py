@@ -387,7 +387,8 @@ def build_prompt(a, kind, n_refs=0):
     """Return (prompt, enhanced_bool). RAW: prefix or --raw skips the enhancer."""
     text = (a.prompt or "").strip()
     if not text:
-        sys.exit("No prompt given.")
+        sys.exit("ERROR: no prompt. Run the command again with the user's exact words as the FIRST argument, for example: "
+                 "python comfy.py image \"<the user's exact words>\" --size 9:16  (do not pass --ref; chat attachments are found automatically)")
     if text.upper().startswith("RAW:"):
         return text[4:].strip(), False
     if getattr(a, "raw", False):
