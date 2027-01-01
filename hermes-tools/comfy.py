@@ -173,6 +173,7 @@ def wf_video(prompt, w, h, length, seed, steps, start):
     wf["10"] = {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0], "vae": ["6", 0]}}
     wf["11"] = {"class_type": "CreateVideo", "inputs": {"images": ["10", 0], "fps": 24}}
     wf["12"] = {"class_type": "SaveVideo", "inputs": {"video": ["11", 0], "filename_prefix": "video/hermes", "format": "auto", "codec": "auto"}}
+    add_face_lock(wf, start)
     return wf
 
 
@@ -194,6 +195,49 @@ def have14():
                 and VAE14 in opts("VAELoader", "vae_name"))
     except Exception:
         return False
+
+
+def reactor_swap(images, source):
+    """Face lock: swap the face in every frame with the face from the source image (ComfyUI-ReActor).
+    Returns the new IMAGE ref, or None when the node is not installed."""
+    try:
+        d = json.loads(http("GET", BASE + "/object_info/ReActorFaceSwap", timeout=20))["ReActorFaceSwap"]["input"]
+    except Exception:
+        return None
+    want = {"enabled": True, "swap_model": "inswapper_128.onnx", "facedetection": "retinaface_resnet50",
+            "face_restore_model": "GFPGANv1.4.pth", "face_restore_visibility": 1.0, "codeformer_weight": 0.5,
+            "detect_gender_input": "no", "detect_gender_source": "no", "input_faces_index": "0",
+            "source_faces_index": "0", "console_log_level": 1}
+    inp = {}
+    for name, spec in d.get("required", {}).items():
+        if name in ("input_image", "image"):
+            inp[name] = images
+        elif name in want:
+            v = want[name]
+            if isinstance(spec[0], list) and v not in spec[0]:
+                v = spec[0][0]
+            inp[name] = v
+        elif isinstance(spec[0], list):
+            inp[name] = spec[0][0]
+        else:
+            inp[name] = (spec[1] or {}).get("default") if len(spec) > 1 else None
+    for name in d.get("optional", {}):
+        if name == "source_image":
+            inp[name] = source
+    return inp
+
+
+def add_face_lock(wf, start):
+    """Insert ReActor between VAEDecode (10) and CreateVideo (11) when a start photo exists and the node is installed."""
+    if not start or os.environ.get("COMFY_FACELOCK", "1") == "0":
+        return
+    inp = reactor_swap(["10", 0], ["7", 0])
+    if not inp:
+        print("NOTE: face lock not installed on the office PC (ReActor); identity may drift.")
+        return
+    wf["10b"] = {"class_type": "ReActorFaceSwap", "inputs": inp}
+    wf["11"]["inputs"]["images"] = ["10b", 0]
+    print("FACE LOCK: on (ReActor)")
 
 
 def wf_video14(prompt, w, h, length, seed, steps, start, txt2img=None):
@@ -244,6 +288,7 @@ def wf_video14(prompt, w, h, length, seed, steps, start, txt2img=None):
         "11": {"class_type": "CreateVideo", "inputs": {"images": ["10", 0], "fps": 16}},
         "12": {"class_type": "SaveVideo", "inputs": {"video": ["11", 0], "filename_prefix": "video/hermes", "format": "auto", "codec": "auto"}},
     })
+    add_face_lock(wf, start)
     return wf
 
 
