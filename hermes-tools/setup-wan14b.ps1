@@ -1,38 +1,18 @@
-# Run ONCE on the OFFICE PC (PowerShell). Installs ComfyUI-GGUF and downloads Wan 2.2 14B I2V (Q5_K_M) + speed LoRAs + VAE.
+# Run ONCE on the OFFICE PC (PowerShell). Downloads Wan 2.2 14B I2V (Q5_K_M) + speed LoRAs + VAE.
 $ErrorActionPreference = "Stop"
-Write-Host "Looking for your ComfyUI folder..."
+Write-Host "Looking for your ComfyUI model folders..."
+$cfg = Get-ChildItem "$env:APPDATA\Comfy Desktop\instance-model-paths\*.yaml" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $cfg) { throw "No Comfy Desktop model-paths yaml found under $env:APPDATA. Send me a screenshot." }
+Write-Host "Config: $($cfg.FullName)"
+$yaml = Get-Content $cfg.FullName
+$bp = $null
+foreach ($l in $yaml) { if ($l -match '^\s*base_path:\s*(.+?)\s*$') { $bp = $Matches[1].Trim('"', "'"); break } }
 $models = $null
-# 1) from the running ComfyUI process (--base-directory)
-Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "main\.py" -and $_.CommandLine -match "base-directory" } | ForEach-Object {
-  if (-not $models -and $_.CommandLine -match '--base-directory\s+"?([^"]+?)"?(\s+--|\s*$)') { $c = $Matches[1].Trim() + "\models"; if (Test-Path $c) { $models = $c } }
-}
-# 2) search every drive for a model we know you have
-if (-not $models) {
-  $drives = (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match "^[A-Z]:\\$" }).Root
-  foreach ($n in "z_image_turbo_bf16.safetensors","wan2.2_vae.safetensors","qwen_3_4b.safetensors") {
-    $hit = Get-ChildItem $drives -Recurse -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($hit) { $i = $hit.FullName.ToLower().LastIndexOf("\models\"); if ($i -ge 0) { $models = $hit.FullName.Substring(0, $i + 7); break } }
-  }
-}
-if (-not $models) { throw "Could not find the ComfyUI models folder. Send me a screenshot." }
-$base = Split-Path $models -Parent
+if ($bp) { foreach ($c in @("$bp\models", $bp)) { if ((Test-Path "$c\checkpoints") -or (Test-Path "$c\diffusion_models") -or (Test-Path "$c\vae")) { $models = $c; break } } }
+if (-not $models) { Write-Host "---- yaml ----"; $yaml; throw "Could not work out the models folder. Send me a screenshot of the text above." }
 Write-Host "ComfyUI models: $models"
 $dirs = @{ unet = "$models\unet"; loras = "$models\loras"; vae = "$models\vae" }
 $dirs.Values | ForEach-Object { New-Item -ItemType Directory -Force $_ | Out-Null }
-
-# 1) ComfyUI-GGUF node (zip, no git needed)
-$cn = "$base\custom_nodes"
-New-Item -ItemType Directory -Force $cn | Out-Null
-if (-not (Test-Path "$cn\ComfyUI-GGUF")) {
-  $zip = "$env:TEMP\comfyui-gguf.zip"
-  curl.exe -L --fail -o $zip https://github.com/city96/ComfyUI-GGUF/archive/refs/heads/main.zip
-  Expand-Archive $zip -DestinationPath $cn -Force
-  Rename-Item "$cn\ComfyUI-GGUF-main" "ComfyUI-GGUF"
-  Remove-Item $zip
-}
-# python package "gguf" for ComfyUI's own python
-$py = @("$base\.venv\Scripts\python.exe", "$base\venv\Scripts\python.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($py) { & $py -m pip install gguf } else { Write-Host "NOTE: ComfyUI python not found. If the node shows an error after restart, send me a screenshot." }
 
 # 2) files (resumable: run again if it stops)
 $hf = "https://huggingface.co"
@@ -49,4 +29,4 @@ foreach ($f in $files) {
   if ($LASTEXITCODE -ne 0) { throw "Download failed: $($f[1])" }
 }
 Write-Host ""
-Write-Host "DONE. Now CLOSE ComfyUI Desktop completely and open it again."
+Write-Host "DONE (files downloaded). Next: install the ComfyUI-GGUF node from Manager, then restart ComfyUI."
