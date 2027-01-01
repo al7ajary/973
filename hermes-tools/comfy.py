@@ -231,7 +231,13 @@ def add_face_lock(wf, start):
     """Insert ReActor between VAEDecode (10) and CreateVideo (11) when a start photo exists and the node is installed."""
     if not start or os.environ.get("COMFY_FACELOCK", "1") == "0":
         return
-    inp = reactor_swap(["10", 0], ["7", 0])
+    src = ["7", 0]
+    face = os.environ.get("COMFY_FACE") or os.path.join(HOME, "hermes-tools", "face.jpg")
+    if os.path.isfile(face):
+        wf["7f"] = {"class_type": "LoadImage", "inputs": {"image": upload(face)}}
+        src = ["7f", 0]
+        print("FACE SOURCE: %s" % face)
+    inp = reactor_swap(["10", 0], src)
     if not inp:
         print("NOTE: face lock not installed on the office PC (ReActor); identity may drift.")
         return
@@ -420,7 +426,7 @@ def cmd_video(a):
     start = upload(a.image) if a.image else None
     sec = max(1.0, min(a.seconds, 5.0))
     if big:
-        w, h = pick_size(a.size, a.image, 480 * 832, 16, (480, 832), 256, 1280)
+        w, h = pick_size(a.size, a.image, 576 * 1024, 16, (576, 1024), 256, 1280)
         length = int(sec * 16) + 1
         steps = int(os.environ.get("COMFY_STEPS14", "4"))  # the speed LoRA is built for 4; ignore callers' old step counts
         steps = max(4, steps + (steps % 2))
