@@ -369,7 +369,7 @@ def cmd_video(a):
             a.image = auto[0]
             print("AUTO-ATTACH: start image = %s" % os.path.basename(a.image))
     need_files([a.image])
-    big = have14() and not a.small
+    big = have14() and not getattr(a, "small", False)
     seed = a.seed if a.seed is not None else random.randint(0, 2 ** 31)
     prompt, _ = build_prompt(a, "video")
     start = upload(a.image) if a.image else None
@@ -377,14 +377,14 @@ def cmd_video(a):
     if big:
         w, h = pick_size(a.size, a.image, 480 * 832, 16, (480, 832), 256, 1280)
         length = int(sec * 16) + 1
-        steps = a.steps if a.steps else 4
+        steps = int(os.environ.get("COMFY_STEPS14", "4"))  # the speed LoRA is built for 4; ignore callers' old step counts
         steps = max(4, steps + (steps % 2))
         wf = wf_video14(prompt, w, h, length, seed, steps, start)
         label = "Wan2.2-14B " + ("image-to-video" if start else "text-to-video (still first, then animated)")
     else:
         w, h = pick_size(a.size, a.image, 960 * 544, 32, (960, 544), 256, 1280)
         length = (int(sec * 24) // 4) * 4 + 1
-        wf = wf_video(prompt, w, h, length, seed, a.steps or 24, start)
+        wf = wf_video(prompt, w, h, length, seed, getattr(a, "steps", 0) or 24, start)
         label = "Wan2.2-5B " + ("image-to-video" if start else "text-to-video")
     pid = submit(wf)
     print("JOB:", pid)
