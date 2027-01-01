@@ -176,6 +176,77 @@ def wf_video(prompt, w, h, length, seed, steps, start):
     return wf
 
 
+W14_HI = "Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf"
+W14_LO = "Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf"
+L14_HI = "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors"
+L14_LO = "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors"
+VAE14 = "Wan2.1_VAE.safetensors"
+
+
+def have14():
+    """True when the office PC has the GGUF node, both experts, both speed LoRAs and the 2.1 VAE."""
+    try:
+        def opts(node, field):
+            d = json.loads(http("GET", BASE + "/object_info/" + node, timeout=20))
+            return d[node]["input"]["required"][field][0]
+        return (W14_HI in opts("UnetLoaderGGUF", "unet_name") and W14_LO in opts("UnetLoaderGGUF", "unet_name")
+                and L14_HI in opts("LoraLoaderModelOnly", "lora_name") and L14_LO in opts("LoraLoaderModelOnly", "lora_name")
+                and VAE14 in opts("VAELoader", "vae_name"))
+    except Exception:
+        return False
+
+
+def wf_video14(prompt, w, h, length, seed, steps, start, txt2img=None):
+    """Wan 2.2 14B image-to-video, two experts (high then low noise), 4-step speed LoRA.
+    With no start image, a still is made first by z-image turbo in the same job (text-to-video)."""
+    wf = {}
+    if not start:
+        zw, zh = txt2img or (w, h)
+        wf.update({
+            "z1": {"class_type": "UNETLoader", "inputs": {"unet_name": "z_image_turbo_bf16.safetensors", "weight_dtype": "default"}},
+            "z2": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["z1", 0], "shift": 3.0}},
+            "z3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}},
+            "z4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["z3", 0]}},
+            "z5": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["z3", 0]}},
+            "z6": {"class_type": "EmptySD3LatentImage", "inputs": {"width": zw, "height": zh, "batch_size": 1}},
+            "z7": {"class_type": "KSampler", "inputs": {"model": ["z2", 0], "positive": ["z4", 0], "negative": ["z5", 0],
+                   "latent_image": ["z6", 0], "seed": seed, "steps": 8, "cfg": 1.0, "sampler_name": "res_multistep",
+                   "scheduler": "simple", "denoise": 1.0}},
+            "z8": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},
+            "z9": {"class_type": "VAEDecode", "inputs": {"samples": ["z7", 0], "vae": ["z8", 0]}},
+        })
+        img = ["z9", 0]
+    else:
+        wf["7"] = {"class_type": "LoadImage", "inputs": {"image": start}}
+        img = ["7", 0]
+    wf.update({
+        "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": W14_HI}},
+        "2": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": W14_LO}},
+        "1b": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": L14_HI, "strength_model": 1.0}},
+        "2b": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["2", 0], "lora_name": L14_LO, "strength_model": 1.0}},
+        "1c": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1b", 0], "shift": 5.0}},
+        "2c": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["2b", 0], "shift": 5.0}},
+        "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type": "wan", "device": "default"}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["3", 0]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": NEG_VIDEO, "clip": ["3", 0]}},
+        "6": {"class_type": "VAELoader", "inputs": {"vae_name": VAE14}},
+        "8": {"class_type": "WanImageToVideo", "inputs": {"positive": ["4", 0], "negative": ["5", 0], "vae": ["6", 0],
+              "width": w, "height": h, "length": length, "batch_size": 1, "start_image": img}},
+        "9": {"class_type": "KSamplerAdvanced", "inputs": {"model": ["1c", 0], "add_noise": "enable", "noise_seed": seed,
+              "steps": steps, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple",
+              "positive": ["8", 0], "negative": ["8", 1], "latent_image": ["8", 2],
+              "start_at_step": 0, "end_at_step": steps // 2, "return_with_leftover_noise": "enable"}},
+        "9b": {"class_type": "KSamplerAdvanced", "inputs": {"model": ["2c", 0], "add_noise": "disable", "noise_seed": seed,
+               "steps": steps, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple",
+               "positive": ["8", 0], "negative": ["8", 1], "latent_image": ["9", 0],
+               "start_at_step": steps // 2, "end_at_step": 10000, "return_with_leftover_noise": "disable"}},
+        "10": {"class_type": "VAEDecode", "inputs": {"samples": ["9b", 0], "vae": ["6", 0]}},
+        "11": {"class_type": "CreateVideo", "inputs": {"images": ["10", 0], "fps": 16}},
+        "12": {"class_type": "SaveVideo", "inputs": {"video": ["11", 0], "filename_prefix": "video/hermes", "format": "auto", "codec": "auto"}},
+    })
+    return wf
+
+
 def submit(wf):
     body = json.dumps({"prompt": wf}).encode()
     res = json.loads(http("POST", BASE + "/prompt", body, {"Content-Type": "application/json"}))
@@ -298,15 +369,26 @@ def cmd_video(a):
             a.image = auto[0]
             print("AUTO-ATTACH: start image = %s" % os.path.basename(a.image))
     need_files([a.image])
-    w, h = pick_size(a.size, a.image, 960 * 544, 32, (960, 544), 256, 1280)
-    sec = max(1.0, min(a.seconds, 5.0))
-    length = (int(sec * 24) // 4) * 4 + 1
+    big = have14() and not a.small
     seed = a.seed if a.seed is not None else random.randint(0, 2 ** 31)
     prompt, _ = build_prompt(a, "video")
     start = upload(a.image) if a.image else None
-    pid = submit(wf_video(prompt, w, h, length, seed, a.steps, start))
+    sec = max(1.0, min(a.seconds, 5.0))
+    if big:
+        w, h = pick_size(a.size, a.image, 480 * 832, 16, (480, 832), 256, 1280)
+        length = int(sec * 16) + 1
+        steps = a.steps if a.steps else 4
+        steps = max(4, steps + (steps % 2))
+        wf = wf_video14(prompt, w, h, length, seed, steps, start)
+        label = "Wan2.2-14B " + ("image-to-video" if start else "text-to-video (still first, then animated)")
+    else:
+        w, h = pick_size(a.size, a.image, 960 * 544, 32, (960, 544), 256, 1280)
+        length = (int(sec * 24) // 4) * 4 + 1
+        wf = wf_video(prompt, w, h, length, seed, a.steps or 24, start)
+        label = "Wan2.2-5B " + ("image-to-video" if start else "text-to-video")
+    pid = submit(wf)
     print("JOB:", pid)
-    print("KIND: video (%s)  SIZE: %dx%d  FRAMES: %d  SEED: %d" % ("image-to-video" if start else "text-to-video", w, h, length, seed))
+    print("KIND: %s  SIZE: %dx%d  FRAMES: %d  SEED: %d" % (label, w, h, length, seed))
     wait(pid, a.wait)
 
 
@@ -471,8 +553,9 @@ def main():
     v.add_argument("--size", help="WxH like 960x544, or a ratio like 9:16")
     v.add_argument("--seconds", type=float, default=3.0, help="1 to 5")
     v.add_argument("--seed", type=int)
-    v.add_argument("--steps", type=int, default=24)
-    v.add_argument("--wait", type=int, default=100)
+    v.add_argument("--steps", type=int, default=0, help="0 = model default")
+    v.add_argument("--small", action="store_true", help="force the fast 5B model")
+    v.add_argument("--wait", type=int, default=240)
     n = s.add_parser("inbox", help="list newest chat attachments with full paths")
     n.add_argument("--n", type=int, default=8)
     r = s.add_parser("result")
