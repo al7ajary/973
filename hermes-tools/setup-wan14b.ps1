@@ -1,11 +1,22 @@
 # Run ONCE on the OFFICE PC (PowerShell). Installs ComfyUI-GGUF and downloads Wan 2.2 14B I2V (Q5_K_M) + speed LoRAs + VAE.
 $ErrorActionPreference = "Stop"
-Write-Host "Looking for your ComfyUI folder (1-2 min)..."
-$hit = Get-ChildItem C:\,D:\ -Recurse -Filter wan2.2_ti2v_5B_fp16.safetensors -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $hit) { throw "Could not find wan2.2_ti2v_5B_fp16.safetensors. Send me a screenshot." }
-$models = $hit.FullName.Substring(0, $hit.FullName.ToLower().IndexOf("\models\") + 7)
+Write-Host "Looking for your ComfyUI folder..."
+$models = $null
+# 1) from the running ComfyUI process (--base-directory)
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "main\.py" -and $_.CommandLine -match "base-directory" } | ForEach-Object {
+  if (-not $models -and $_.CommandLine -match '--base-directory\s+"?([^"]+?)"?(\s+--|\s*$)') { $c = $Matches[1].Trim() + "\models"; if (Test-Path $c) { $models = $c } }
+}
+# 2) search every drive for a model we know you have
+if (-not $models) {
+  $drives = (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match "^[A-Z]:\\$" }).Root
+  foreach ($n in "z_image_turbo_bf16.safetensors","wan2.2_vae.safetensors","qwen_3_4b.safetensors") {
+    $hit = Get-ChildItem $drives -Recurse -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($hit) { $i = $hit.FullName.ToLower().LastIndexOf("\models\"); if ($i -ge 0) { $models = $hit.FullName.Substring(0, $i + 7); break } }
+  }
+}
+if (-not $models) { throw "Could not find the ComfyUI models folder. Send me a screenshot." }
 $base = Split-Path $models -Parent
-Write-Host "ComfyUI base: $base"
+Write-Host "ComfyUI models: $models"
 $dirs = @{ unet = "$models\unet"; loras = "$models\loras"; vae = "$models\vae" }
 $dirs.Values | ForEach-Object { New-Item -ItemType Directory -Force $_ | Out-Null }
 
