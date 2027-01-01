@@ -229,14 +229,12 @@ def reactor_swap(images, source):
 
 def add_face_lock(wf, start):
     """Insert ReActor between VAEDecode (10) and CreateVideo (11) when a start photo exists and the node is installed."""
-    if not start or os.environ.get("COMFY_FACELOCK", "1") == "0":
-        return
-    src = ["7", 0]
     face = os.environ.get("COMFY_FACE") or os.path.join(HOME, "hermes-tools", "face.jpg")
-    if os.path.isfile(face):
-        wf["7f"] = {"class_type": "LoadImage", "inputs": {"image": upload(face)}}
-        src = ["7f", 0]
-        print("FACE SOURCE: %s" % face)
+    if not start or not os.path.isfile(face):
+        return  # opt-in: products, cartoons and motion never touch the face swap
+    wf["7f"] = {"class_type": "LoadImage", "inputs": {"image": upload(face)}}
+    src = ["7f", 0]
+    print("FACE SOURCE: %s" % face)
     inp = reactor_swap(["10", 0], src)
     if not inp:
         print("NOTE: face lock not installed on the office PC (ReActor); identity may drift.")
