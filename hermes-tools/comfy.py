@@ -250,7 +250,7 @@ def need_files(paths):
 def run_edit(a, refs):
     need_files(refs)
     prompt, enhanced = build_prompt(a, "edit", len(refs))
-    if not enhanced and len(refs) > 1 and not (a.prompt or "").strip().upper().startswith("RAW:"):
+    if not enhanced and len(refs) > 1 and "RAW:" not in (a.prompt or "").upper():
         prompt = AUTO_PRE % len(refs) + prompt
     custom = parse_size(a.size, 1024 * 1024, 32, 256, 2048)
     w, h = custom if custom else (1024, 1024)
@@ -422,8 +422,9 @@ def build_prompt(a, kind, n_refs=0):
     if not text:
         sys.exit("ERROR: no prompt. Run the command again with the user's exact words as the FIRST argument, for example: "
                  "python comfy.py image \"<the user's exact words>\" --size 9:16  (do not pass --ref; chat attachments are found automatically)")
-    if text.upper().startswith("RAW:"):
-        return text[4:].strip(), False
+    k = text.upper().find("RAW:")
+    if k >= 0:
+        return text[k + 4:].strip(), False
     if getattr(a, "raw", False):
         return text, False
     out = enhance(kind, text, n_refs)
