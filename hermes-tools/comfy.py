@@ -292,6 +292,11 @@ def cmd_edit(a):
 
 
 def cmd_video(a):
+    if not a.image:
+        auto = fresh_attachments()
+        if auto:
+            a.image = auto[0]
+            print("AUTO-ATTACH: start image = %s" % os.path.basename(a.image))
     need_files([a.image])
     w, h = pick_size(a.size, a.image, 960 * 544, 32, (960, 544), 256, 1280)
     sec = max(1.0, min(a.seconds, 5.0))
@@ -465,7 +470,7 @@ def main():
     v.add_argument("--size", help="WxH like 960x544, or a ratio like 9:16")
     v.add_argument("--seconds", type=float, default=3.0, help="1 to 5")
     v.add_argument("--seed", type=int)
-    v.add_argument("--steps", type=int, default=20)
+    v.add_argument("--steps", type=int, default=12)
     v.add_argument("--wait", type=int, default=100)
     n = s.add_parser("inbox", help="list newest chat attachments with full paths")
     n.add_argument("--n", type=int, default=8)
